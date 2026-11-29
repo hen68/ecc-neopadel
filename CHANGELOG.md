@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.26 - 2026-11-29
+
+### Changed
+
+- tdd-guide: a new or extended guard, lint-in-test or check test counts only after a negative control on a real existing file it covers (inject the violation, watch the test go red, restore).
+- santa-method: Neopadel slot B is an Opus reviewer by default; DeepSeek via opencode only when the user asks.
+
+### Fixed
+
+- GateGuard: `rm -rf` whose every target is a literal path inside the current session's Claude Code scratchpad no longer trips the destructive-command gate. Traversal out of it, variables, other sessions' scratchpads and mixed targets still do.
+
+Also ships the three OpenCode-surface commits merged after 2.2.25 (trim keep-lists, per-project memory MCP launcher, rules-core install).
+
 ## 2.2.25 - 2026-10-17
 
 ### Changed
