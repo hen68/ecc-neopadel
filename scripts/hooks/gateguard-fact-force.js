@@ -791,7 +791,7 @@ function isDestructiveSqlClient(tokens) {
  * @param {number} [depth] recursion guard for shell -c wrappers
  * @returns {boolean}
  */
-function isDestructiveQuoteAware(raw, depth = 0) {
+function isDestructiveQuoteAware(raw, depth = 0, scratchpadRoot = null) {
   if (depth > 4) return false;
   // The outer command was preprocessed already; shell -c introduces a new
   // program whose literal heredoc data must also stay outside execution.
@@ -799,7 +799,7 @@ function isDestructiveQuoteAware(raw, depth = 0) {
   for (const body of collectExecutableBodies(executable)) {
     for (const tokens of quoteAwareSegments(body)) {
       if (tokens.length === 0) continue;
-      if (isDestructiveRm(tokens)) return true;
+      if (isDestructiveRm(tokens, scratchpadRoot)) return true;
       if (isDestructiveGit(tokens)) return true;
       if (isDestructiveDd(tokens)) return true;
       if (isDestructiveSqlClient(tokens)) return true;
@@ -807,7 +807,7 @@ function isDestructiveQuoteAware(raw, depth = 0) {
       const argv = unwrapLeadWrappers(tokens, true, true);
       if (SHELL_WRAPPERS.has(commandBasename(argv[0]))) {
         const ci = argv.indexOf('-c', 1);
-        if (ci !== -1 && argv[ci + 1] && isDestructiveQuoteAware(argv[ci + 1], depth + 1)) {
+        if (ci !== -1 && argv[ci + 1] && isDestructiveQuoteAware(argv[ci + 1], depth + 1, scratchpadRoot)) {
           return true;
         }
       }
@@ -852,18 +852,66 @@ function isDestructiveDd(tokens, allowShellBuiltins = true) {
   return commandBasename(argv[0]) === 'dd' && argv.slice(1).some(operand => /^(?:if|of)=/i.test(operand));
 }
 
+// Claude Code's per-session scratchpad:
+// /tmp/claude-<uid>/<project-slug>/<session-id>/scratchpad (macOS: /private/tmp).
+const SCRATCHPAD_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
 /**
- * Detect `rm` invocations that recursively force-delete files. Handles
- * combined (`-rf`, `-fr`, `-Rf`) and split (`-r -f`) flag forms.
+ * Build the matcher for this session's scratchpad from the hook input's
+ * session id. Returns null (no exemption) when the id is missing or unsafe.
  *
- * @param {string[]} tokens
+ * @param {object} data hook input
+ * @returns {RegExp | null}
+ */
+function scratchpadRootPattern(data) {
+  const sessionId = data && (data.session_id || data.sessionId);
+  if (typeof sessionId !== 'string' || !SCRATCHPAD_SESSION_ID.test(sessionId)) return null;
+  return new RegExp(`^/(?:private/)?tmp/claude-\\d+/[^/*?[\\]{}]+/${sessionId}/scratchpad(?:/|$)`);
+}
+
+/**
+ * A literal absolute path that, after resolving `.`/`..`, stays inside the
+ * session scratchpad. Variables, `~`, braces, backslashes and trailing
+ * slashes (which follow a symlink) are never exempt.
+ *
+ * @param {string} target
+ * @param {RegExp | null} scratchpadRoot
  * @returns {boolean}
  */
-function isDestructiveRm(tokens) {
+function isScratchpadTarget(target, scratchpadRoot) {
+  if (!scratchpadRoot || !target.startsWith('/') || target.endsWith('/')) return false;
+  if (/[$`~{}\\]/.test(target)) return false;
+  return scratchpadRoot.test(path.posix.normalize(target));
+}
+
+/**
+ * Detect `rm` invocations that recursively force-delete files. Handles
+ * combined (`-rf`, `-fr`, `-Rf`) and split (`-r -f`) flag forms. When every
+ * operand is inside the session scratchpad the delete is not destructive.
+ *
+ * @param {string[]} tokens
+ * @param {RegExp | null} [scratchpadRoot]
+ * @returns {boolean}
+ */
+function isDestructiveRm(tokens, scratchpadRoot = null) {
   if (tokens.length === 0 || commandBasename(tokens[0]) !== 'rm') return false;
   let hasR = false;
   let hasF = false;
+  let endOfOptions = false;
+  const operands = [];
   for (const t of tokens.slice(1)) {
+    if (endOfOptions) {
+      operands.push(t);
+      continue;
+    }
+    if (t === '--') {
+      endOfOptions = true;
+      continue;
+    }
+    if (!t.startsWith('-') || t === '-') {
+      operands.push(t);
+      continue;
+    }
     if (t === '--recursive') {
       hasR = true;
       continue;
@@ -872,12 +920,13 @@ function isDestructiveRm(tokens) {
       hasF = true;
       continue;
     }
-    if (!t.startsWith('-') || t.startsWith('--')) continue;
+    if (t.startsWith('--')) continue;
     const body = t.slice(1);
     if (/[rR]/.test(body)) hasR = true;
     if (/f/.test(body)) hasF = true;
   }
-  return hasR && hasF;
+  if (!(hasR && hasF)) return false;
+  return !(operands.length > 0 && operands.every(t => isScratchpadTarget(t, scratchpadRoot)));
 }
 
 /**
@@ -1237,7 +1286,7 @@ function isDestructiveFindExec(command) {
   return false;
 }
 
-function isDestructiveBash(command) {
+function isDestructiveBash(command, scratchpadRoot = null) {
   // SQL phrases live in command bodies, not as flag-bearing
   // arguments, so we still match them by regex - but on the input
   // after quoting AND subshell delimiters are normalized so phrases
@@ -1277,13 +1326,13 @@ function isDestructiveBash(command) {
     if (DESTRUCTIVE_SQL.test(stripped)) return true;
     if (extra && extra.test(stripped)) return true;
     const tokens = tokenize(segment);
-    if (isDestructiveRm(tokens)) return true;
+    if (isDestructiveRm(tokens, scratchpadRoot)) return true;
     if (isDestructiveGit(tokens)) return true;
   }
 
   // Quote-aware pass: closes the quoted-command-word, newline-separator,
   // quoted-find-exec, and sh/bash -c bypasses (GHSA-4v57-ph3x-gf55).
-  if (isDestructiveQuoteAware(executable)) return true;
+  if (isDestructiveQuoteAware(executable, 0, scratchpadRoot)) return true;
 
   return false;
 }
@@ -1296,14 +1345,15 @@ function isDestructiveBash(command) {
  *
  * @param {string} toolName
  * @param {string} command
+ * @param {{ scratchpadRoot?: RegExp | null }} [options] Bash-only rm exemption
  * @returns {string[]}
  */
-function classifyDestructiveCommand(toolName, command) {
+function classifyDestructiveCommand(toolName, command, options = {}) {
   const normalizedTool = String(toolName || '').toLowerCase();
   if (normalizedTool !== 'bash' && normalizedTool !== 'powershell') return [];
 
   const findings = [
-    ...(isDestructiveBash(command) ? ['gateguard.bash-compatible-destructive'] : []),
+    ...(isDestructiveBash(command, options.scratchpadRoot || null) ? ['gateguard.bash-compatible-destructive'] : []),
     ...(normalizedTool === 'powershell' ? classifyPowerShellDestructiveCommand(command) : []),
   ];
   return [...new Set(findings)];
@@ -1917,7 +1967,8 @@ function run(rawInput) {
       return rawInput;
     }
 
-    if (classifyDestructiveCommand(toolName, command).length > 0) {
+    const scratchpadRoot = toolName === 'Bash' ? scratchpadRootPattern(data) : null;
+    if (classifyDestructiveCommand(toolName, command, { scratchpadRoot }).length > 0) {
       // Gate destructive commands on first attempt; allow retry after facts presented
       const key = '__destructive__' + crypto.createHash('sha256').update(command).digest('hex').slice(0, 16);
       if (!isChecked(key)) {

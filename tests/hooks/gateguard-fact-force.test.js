@@ -4053,6 +4053,69 @@ function runTests() {
     failed++;
   }
 
+  // --- Session scratchpad: rm -rf whose every target is under it is not destructive ---
+  const SCRATCH_SESSION = '0f1e2d3c-aaaa-bbbb-cccc-123456789abc';
+  const SCRATCH = `/private/tmp/claude-501/-Users-dev-proj/${SCRATCH_SESSION}/scratchpad`;
+
+  function runScratchBash(command, sessionId = SCRATCH_SESSION) {
+    clearState();
+    // Routine gate off so any deny here comes from the destructive check.
+    const result = runBashHook(
+      { tool_name: 'Bash', tool_input: { command }, session_id: sessionId },
+      { CLAUDE_SESSION_ID: '', ECC_SESSION_ID: '', GATEGUARD_BASH_ROUTINE_DISABLED: '1' }
+    );
+    assert.strictEqual(result.code, 0, `${command}: exit code should be 0`);
+    const output = parseOutput(result.stdout);
+    assert.ok(output, `${command}: should produce JSON output`);
+    return output.hookSpecificOutput ? output.hookSpecificOutput.permissionDecision : 'allow';
+  }
+
+  const scratchAllowed = [
+    `rm -rf ${SCRATCH}/build`,
+    `rm -rf ${SCRATCH}/a ${SCRATCH}/b`,
+    `rm -rf ${SCRATCH}`,
+    `rm -rf -- ${SCRATCH}/x`,
+    `rm -rf ${SCRATCH.replace('/private', '')}/build`,
+    `cd /repo && rm -rf ${SCRATCH}/build`
+  ];
+  for (const command of scratchAllowed) {
+    if (
+      test(`allows scratchpad-only rm: ${command.replace(SCRATCH, '<scratch>')}`, () => {
+        assert.notStrictEqual(runScratchBash(command), 'deny');
+      })
+    )
+      passed++;
+    else failed++;
+  }
+
+  const scratchDenied = [
+    `rm -rf ${SCRATCH}/../x`,
+    `rm -rf ${SCRATCH}/a/../../../other`,
+    `rm -rf ${SCRATCH}/build /tmp/other`,
+    `rm -rf ${SCRATCH}-evil/x`,
+    `rm -rf ${SCRATCH}/$TARGET`,
+    `rm -rf build`,
+    `rm -rf ${SCRATCH}/build && git reset --hard`,
+    `rm -rf /private/tmp/claude-501/-Users-dev-proj/other-session/scratchpad/x`
+  ];
+  for (const command of scratchDenied) {
+    if (
+      test(`still denies: ${command.replace(SCRATCH, '<scratch>')}`, () => {
+        assert.strictEqual(runScratchBash(command), 'deny');
+      })
+    )
+      passed++;
+    else failed++;
+  }
+
+  if (
+    test('still denies scratchpad rm when the hook has no session id', () => {
+      assert.strictEqual(runScratchBash(`rm -rf ${SCRATCH}/build`, ''), 'deny');
+    })
+  )
+    passed++;
+  else failed++;
+
   const ddResults = runDdRegressionTests();
   passed += ddResults.passed;
   failed += ddResults.failed;
