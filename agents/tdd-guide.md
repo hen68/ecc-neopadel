@@ -80,6 +80,7 @@ npm run test:coverage
 - Asserting on mocks instead of behavior: a test that only checks a mock was called proves nothing about the code
 - Testing an inner or recursive helper when callers reach the behavior through an outer entry point: test through the entry point; for bulk or series operations, assert both the targeted item and an untouched sibling
 - Deleting or weakening an assertion outside the behavior you are changing, or editing test files with file-wide pattern deletes (`sed '/pattern/d'`); change assertions one at a time and only in the tests for this change
+- Trusting a new or extended guard, lint-in-test or check test that was only seen red on probe text: before it counts, inject the violation into a REAL existing file it claims to cover, watch the test itself go red, then restore the file. A manual lint run on the real files does not prove the test covers them
 
 ## Report
 
