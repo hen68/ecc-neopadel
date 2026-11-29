@@ -1,6 +1,6 @@
-# Santa Method — Neopadel external reviewers (Codex + DeepSeek via opencode)
+# Santa Method — Neopadel reviewers (Codex + Opus, DeepSeek on request)
 
-Two independent external reviewers — **Reviewer A: Codex**, **Reviewer B: DeepSeek via opencode** — different model families, no shared context, must both return NICE. Claude Opus is the fallback for a slot whose external reviewer is unavailable, blocked by the secret guard, or returns an unparsable verdict. It is never counted as "approval by silence".
+Two independent reviewers — **Reviewer A: Codex** (external), **Reviewer B: a Claude Opus agent** (`subagent_type: ecc:code-reviewer`, `model: opus`) — different model families, no shared context, must both return NICE. DeepSeek via opencode takes slot B **only when the user asks for it**. Opus is also the fallback for slot A when Codex is unavailable, blocked by the secret guard, or returns an unparsable verdict. A fallback is never counted as "approval by silence".
 
 Scope is the whole branch (committed + uncommitted), an outbound secret guard runs before anything leaves the machine, and an unparsable reviewer verdict fails closed. Neopadel rubric rows only apply when the diff can exhibit them.
 
@@ -8,8 +8,8 @@ Scope is the whole branch (committed + uncommitted), an outbound secret guard ru
 
 Pass these in plain words when asking for the review:
 
-- **no DeepSeek** — keep DeepSeek out of the loop (Opus takes slot B). Use for anything you do not want a third party to see.
-- **add Opus** — add Claude Opus as a third reviewer on top of A and B.
+- **with DeepSeek** — DeepSeek via opencode takes slot B instead of Opus. Only when the user asks: the payload goes to a third party.
+- **add Opus** — with DeepSeek in slot B, also run the Opus agent as a third reviewer.
 
 ## Step 1: Scope
 
@@ -42,7 +42,7 @@ Add only the Neopadel criteria the diff can actually exhibit:
 | Same value, one rule | No two call sites derive the same number/window/label under different rules (review-bug-shapes) |
 | Club time | Time-of-day logic resolves in the club timezone, not server/laptop local (servers run UTC) |
 | Hardware safety | No test/script path actuates MQTT gate/light/buzzer on real devices |
-| Docs integrity | (docs/instruction diffs only) relative links resolve, new citations are `file::symbol` (ADR 0001), and claims about code match the code. Only Codex can check the last part: it has repo read access, DeepSeek sees the payload alone . Tell the payload-only reviewer in the prompt that a link target, page or symbol absent from the diff is not evidence it is missing (verified 2026-10-11: DeepSeek reported four existing, tracked gotcha pages as broken links until told this) |
+| Docs integrity | (docs/instruction diffs only) relative links resolve, new citations are `file::symbol` (ADR 0001), and claims about code match the code. Codex and the Opus agent have repo read access; DeepSeek (when asked for) sees the payload alone. Tell a payload-only reviewer in the prompt that a link target, page or symbol absent from the diff is not evidence it is missing (verified 2026-10-11: DeepSeek reported four existing, tracked gotcha pages as broken links until told this) |
 
 Reviewers use typed verdicts per criterion: `AGREE`, `DISAGREE_EVIDENCE` (fails AND states a concrete failure: input/state -> wrong output; the only blocking result), `DISAGREE_CONCERN` (no concrete failure; advisory). Required instruction in every reviewer prompt: *"Report DISAGREE_EVIDENCE only with a concrete failure sentence. No sentence, no block."*
 
@@ -83,7 +83,9 @@ Scratch dir for anything that has no sandbox: `SCRATCH=$(mktemp -d)`.
 codex exec --sandbox read-only --ephemeral -C "$(pwd)" - < "$PROMPT_FILE" > "$SCRATCH/a.out" 2> "$SCRATCH/a.err"
 ```
 
-**Reviewer B — DeepSeek via opencode** (verified live 2026-10-10)
+**Reviewer B — Opus agent** (default): launch `subagent_type: ecc:code-reviewer`, `model: opus` with the contents of `$PROMPT_FILE` as its prompt, in the same message as Reviewer A. Save its reply to `$SCRATCH/b.out` and validate it like any other slot. It is context-isolated but not external: the report says so.
+
+**Reviewer B on request — DeepSeek via opencode** (only when the user asks; verified live 2026-10-10)
 
 ```bash
 opencode run "Do not use any tools. The review request follows on stdin. Reply with the JSON verdict only." \
@@ -136,7 +138,7 @@ PY
 
 Clean up: `rm -rf "$SCRATCH" "$PROMPT_FILE"`.
 
-With `--opus`, also launch the Opus agent as a third, independent reviewer; all three must be NICE.
+With **add Opus** (DeepSeek in slot B), also launch the Opus agent as a third, independent reviewer; all three must be NICE.
 
 ## Step 5: Verdict gate
 
@@ -159,7 +161,7 @@ NICE clears the code to ship; it does **not** push. Present the verdict and ask 
 ```
 SANTA VERDICT: [NICE / NAUGHTY (escalated)]
 Reviewer A (Codex):          [NICE/NAUGHTY]  [external | Opus fallback: reason]
-Reviewer B (DeepSeek v4 pro): [NICE/NAUGHTY]  [external | Opus fallback: reason]
+Reviewer B (Opus | DeepSeek v4 pro on request): [NICE/NAUGHTY]  [Opus | external | Opus fallback: reason]
 Blocking (DISAGREE_EVIDENCE): both / A only / B only
 Concerns (advisory): ...
 Iterations: N/3
@@ -168,7 +170,8 @@ Result: [NICE — AWAITING PUSH CONFIRMATION / ESCALATED TO USER]
 
 ## Notes
 
-- Different training data is the point; the Opus fallback gives context isolation but not model diversity — the report must say when it was used.
+- Different training data is the point: Codex in slot A and Opus in slot B keep two model families. When Opus also covers slot A (fallback), there is context isolation but no model diversity — the report must say so.
+- Slot B moved from DeepSeek to Opus (2026-11): DeepSeek reviews proved weak in practice. Keep DeepSeek for when the user asks for it.
 - Codex gets repo read access inside its read-only sandbox; DeepSeek gets only the payload (no sandbox exists for opencode), so it cannot verify claims about code. On PR #686 (docs, 2026-10-11) Codex found two real blocking issues (a claim contradicted by `fetchPlaytomicAvailabilityWithFallback`, citations not in `file::symbol` form) that DeepSeek missed; DeepSeek had only read ~60% of the payload because of the `-f` truncation above.
 - The rubric is the most important input. Tighten it if reviewers rubber-stamp or flag style.
 - Re-verified 2026-10-11 from this skill: buggy refund fixture -> Codex and DeepSeek both NAUGHTY with concrete race sentences; guarded fixture -> DeepSeek NICE, Codex a real stuck-REFUNDING edge case; fake `sk_live_` payload blocked by the guard.

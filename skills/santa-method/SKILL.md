@@ -1,6 +1,6 @@
 ---
 name: santa-method
-description: "Multi-agent adversarial verification with convergence loop. Two independent review agents must both pass before output ships. Use when output must clear two independent adversarial reviewers before it ships. For Neopadel code (money-path, hardware, auth) use the external Codex + DeepSeek reviewers in references/neopadel-external-reviewers.md."
+description: "Multi-agent adversarial verification with convergence loop. Two independent review agents must both pass before output ships. Use when output must clear two independent adversarial reviewers before it ships. For Neopadel code (money-path, hardware, auth) use Codex plus an Opus reviewer in slot B (DeepSeek only when the user asks) per references/neopadel-external-reviewers.md."
 metadata:
   origin: "Ronald Skelton - Founder, RapportScore.ai"
 ---
@@ -13,7 +13,7 @@ The core insight: a single agent reviewing its own output shares the same biases
 
 ## Neopadel profile
 
-For code in this monorepo, reviewers are Codex and DeepSeek (via `opencode`), not two Claude subagents. Follow [references/neopadel-external-reviewers.md](references/neopadel-external-reviewers.md): branch scope, rubric rows, secret guard, typed verdicts, fail-closed validation, max 3 rounds, no push without confirmation.
+For code in this monorepo, reviewers are Codex (external) and an Opus agent in slot B; DeepSeek (via `opencode`) replaces Opus only when the user asks. Follow [references/neopadel-external-reviewers.md](references/neopadel-external-reviewers.md): branch scope, rubric rows, secret guard, typed verdicts, fail-closed validation, max 3 rounds, no push without confirmation.
 
 ## When to Activate
 
