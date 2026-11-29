@@ -9,7 +9,7 @@
 
 ### Fixed
 
-- GateGuard: `rm -rf` whose every target is a literal path inside the current session's Claude Code scratchpad no longer trips the destructive-command gate. Traversal out of it, variables, other sessions' scratchpads and mixed targets still do.
+- GateGuard: `rm -rf` whose every target is a literal path inside the current session's Claude Code scratchpad no longer trips the destructive-command gate. The exemption needs a lone `rm` command, a real (symlink-free) scratchpad of this user and session, and targets strictly below it; `..`, globs, variables, symlink hops, other sessions' scratchpads and mixed targets still trip it.
 
 Also ships the three OpenCode-surface commits merged after 2.2.25 (trim keep-lists, per-project memory MCP launcher, rules-core install).
 

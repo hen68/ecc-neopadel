@@ -5,6 +5,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { spawnSync } = require('child_process');
 
 const runner = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'run-with-flags.js');
@@ -4055,7 +4056,15 @@ function runTests() {
 
   // --- Session scratchpad: rm -rf whose every target is under it is not destructive ---
   const SCRATCH_SESSION = '0f1e2d3c-aaaa-bbbb-cccc-123456789abc';
-  const SCRATCH = `/private/tmp/claude-501/-Users-dev-proj/${SCRATCH_SESSION}/scratchpad`;
+  // The exemption checks the real filesystem, so the scratchpad must exist
+  // under this user's real /tmp/claude-<uid>.
+  const SCRATCH_BASE = `${fs.realpathSync('/tmp')}/claude-${process.getuid()}/gg-test-proj`;
+  const SCRATCH = `${SCRATCH_BASE}/${SCRATCH_SESSION}/scratchpad`;
+  const OUTSIDE = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-outside-'));
+  fs.mkdirSync(`${OUTSIDE}/victim`, { recursive: true });
+  fs.mkdirSync(`${SCRATCH}/real`, { recursive: true });
+  fs.rmSync(`${SCRATCH}/link`, { force: true });
+  fs.symlinkSync(OUTSIDE, `${SCRATCH}/link`);
 
   function runScratchBash(command, sessionId = SCRATCH_SESSION) {
     clearState();
@@ -4073,10 +4082,8 @@ function runTests() {
   const scratchAllowed = [
     `rm -rf ${SCRATCH}/build`,
     `rm -rf ${SCRATCH}/a ${SCRATCH}/b`,
-    `rm -rf ${SCRATCH}`,
     `rm -rf -- ${SCRATCH}/x`,
-    `rm -rf ${SCRATCH.replace('/private', '')}/build`,
-    `cd /repo && rm -rf ${SCRATCH}/build`
+    `rm -rf ${SCRATCH}/real/deep`
   ];
   for (const command of scratchAllowed) {
     if (
@@ -4096,7 +4103,17 @@ function runTests() {
     `rm -rf ${SCRATCH}/$TARGET`,
     `rm -rf build`,
     `rm -rf ${SCRATCH}/build && git reset --hard`,
-    `rm -rf /private/tmp/claude-501/-Users-dev-proj/other-session/scratchpad/x`
+    `rm -rf ${SCRATCH_BASE}/other-session/scratchpad/x`,
+    `rm -rf ${SCRATCH}`,
+    `cd /repo && rm -rf ${SCRATCH}/build`,
+    `rm -rf ${SCRATCH}/link/victim`,
+    `rm -rf ${SCRATCH}/link/../x`,
+    `rm -rf ${SCRATCH}/*/victim`,
+    `rm -rf ${SCRATCH}/x -important`,
+    `rm -rf ${SCRATCH}/x>/etc/passwd`,
+    `rm -rf ${SCRATCH}/link/`,
+    `ln -s /tmp ${SCRATCH}/h; rm -rf ${SCRATCH}/h/x`,
+    `rm -rf /tmp/claude-999/x/${SCRATCH_SESSION}/scratchpad/x`
   ];
   for (const command of scratchDenied) {
     if (
@@ -4115,6 +4132,9 @@ function runTests() {
   )
     passed++;
   else failed++;
+
+  fs.rmSync(OUTSIDE, { recursive: true, force: true });
+  fs.rmSync(`${SCRATCH_BASE}`, { recursive: true, force: true });
 
   const ddResults = runDdRegressionTests();
   passed += ddResults.passed;

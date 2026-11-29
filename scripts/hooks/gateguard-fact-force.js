@@ -866,7 +866,28 @@ const SCRATCHPAD_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 function scratchpadRootPattern(data) {
   const sessionId = data && (data.session_id || data.sessionId);
   if (typeof sessionId !== 'string' || !SCRATCHPAD_SESSION_ID.test(sessionId)) return null;
-  return new RegExp(`^/(?:private/)?tmp/claude-\\d+/[^/*?[\\]{}]+/${sessionId}/scratchpad(?:/|$)`);
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uid === null) return null;
+  return new RegExp(`^/(?:private/)?tmp/claude-${uid}/[A-Za-z0-9._-]+/${sessionId}/scratchpad/[^/]`);
+}
+
+/**
+ * Filesystem check on top of the lexical one: the scratchpad root must be a
+ * real directory under this user's real /tmp/claude-<uid> (no symlink in its
+ * chain), and the target's parent must resolve inside it. Any error means
+ * not exempt.
+ */
+function resolvesInsideScratchpad(target) {
+  try {
+    const rootLiteral = target.replace(/(\/scratchpad)\/.*$/, '$1');
+    const base = `${fs.realpathSync('/tmp')}/claude-${process.getuid()}/`;
+    const root = fs.realpathSync(rootLiteral);
+    if (!root.startsWith(base) || !root.endsWith('/scratchpad')) return false;
+    const parent = fs.realpathSync(path.dirname(target));
+    return parent === root || parent.startsWith(`${root}/`);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -880,8 +901,9 @@ function scratchpadRootPattern(data) {
  */
 function isScratchpadTarget(target, scratchpadRoot) {
   if (!scratchpadRoot || !target.startsWith('/') || target.endsWith('/')) return false;
-  if (/[$`~{}\\]/.test(target)) return false;
-  return scratchpadRoot.test(path.posix.normalize(target));
+  if (/[$`~{}\\*?[\]<>|&;'"\s]/.test(target)) return false;
+  if (target.split('/').slice(1).some(seg => seg === '' || seg === '.' || seg === '..')) return false;
+  return scratchpadRoot.test(target) && resolvesInsideScratchpad(target);
 }
 
 /**
@@ -900,7 +922,7 @@ function isDestructiveRm(tokens, scratchpadRoot = null) {
   let endOfOptions = false;
   const operands = [];
   for (const t of tokens.slice(1)) {
-    if (endOfOptions) {
+    if (endOfOptions || operands.length > 0) {
       operands.push(t);
       continue;
     }
@@ -1967,7 +1989,9 @@ function run(rawInput) {
       return rawInput;
     }
 
-    const scratchpadRoot = toolName === 'Bash' ? scratchpadRootPattern(data) : null;
+    // Only a lone `rm` command is exempt: a chained `ln -s ...; rm ...` would
+    // create the symlink after the filesystem check ran.
+    const scratchpadRoot = toolName === 'Bash' && !/[;&|\n\r`$()<>]/.test(command) ? scratchpadRootPattern(data) : null;
     if (classifyDestructiveCommand(toolName, command, { scratchpadRoot }).length > 0) {
       // Gate destructive commands on first attempt; allow retry after facts presented
       const key = '__destructive__' + crypto.createHash('sha256').update(command).digest('hex').slice(0, 16);
